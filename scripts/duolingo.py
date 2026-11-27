@@ -205,8 +205,32 @@ def upsert(helper, database_id, index, key, properties):
             return "unchanged"
         helper.update_page(page["id"], properties)
         return "updated"
-    helper.create_page({"database_id": database_id}, properties, {"type": "emoji", "emoji": "📓"})
+    index[key] = helper.create_page({"database_id": database_id}, properties, {"type": "emoji", "emoji": "📓"})
     return "created"
+
+
+def ensure_answer_heading(helper, page_id, answer):
+    if not isinstance(answer, str) or not answer.strip() or answer == "多邻国接口未提供答案":
+        return
+    cursor = None
+    while True:
+        response = helper.client.blocks.children.list(block_id=page_id, start_cursor=cursor)
+        for block in response["results"]:
+            if block.get("type") == "heading_1":
+                text = "".join(part.get("plain_text", part.get("text", {}).get("content", ""))
+                               for part in block["heading_1"].get("rich_text", []))
+                if text == answer:
+                    return
+        if not response.get("has_more"):
+            break
+        cursor = response["next_cursor"]
+    heading = utils.get_heading(1, answer)
+    # Preserve the full answer instead of the helper's general text truncation.
+    heading["heading_1"]["rich_text"] = [
+        {"type": "text", "text": {"content": answer[start:start + 2000]}}
+        for start in range(0, len(answer), 2000)
+    ]
+    helper.append_blocks(page_id, [heading])
 
 
 def synchronize(helper, daily, streak, mistakes):
@@ -242,6 +266,13 @@ def synchronize(helper, daily, streak, mistakes):
     for key, day, properties in prepared_errors:
         helper.get_date_relation(properties, day, True)
         counts[upsert(helper, helper.mistake_database_id, errors, key, properties)] += 1
+    for key, page in errors.items():
+        if key in mistakes:
+            answer = mistakes[key].get("solutionTranslation")
+        else:
+            answer = "".join(part.get("plain_text", "")
+                             for part in page["properties"].get("答案", {}).get("rich_text", []))
+        ensure_answer_heading(helper, page["id"], answer)
     ensure_current_period(helper)
     all_id = helper.get_relation_id("全部", helper.all_database_id, "https://www.notion.so/icons/target_red.svg")
     helper.update_page(all_id, {"Streak": {"number": streak}})

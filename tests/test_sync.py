@@ -18,8 +18,16 @@ class MemoryNotion:
         self.counter = 0
         self.fail_at = None
         self.updates = []
+        self.children = {}
         self.databases = SimpleNamespace(query=self.query)
         self.pages = SimpleNamespace(create=self.create, update=self.update)
+        self.blocks = SimpleNamespace(children=SimpleNamespace(
+            list=lambda block_id, **kwargs: {"results": copy.deepcopy(self.children.get(block_id, [])), "has_more": False},
+            append=self.append_blocks))
+
+    def append_blocks(self, block_id, children):
+        self.children.setdefault(block_id, []).extend(copy.deepcopy(children))
+        return {"results": children}
 
     def query(self, database_id, filter=None, **kwargs):
         results = [p for p in self.rows.values() if p["database_id"] == database_id]
@@ -78,6 +86,46 @@ def mistakes():
 
 
 class SyncTests(unittest.TestCase):
+    def test_answer_heading_backfills_existing_pages_without_duplicate_or_note_changes(self):
+        client = MemoryNotion()
+        helper = make_helper(client)
+        duolingo.synchronize(helper, {}, 2, mistakes())
+        page_id = client.query("mistake")["results"][0]["id"]
+        note = {"type": "paragraph", "paragraph": {"rich_text": [{"text": {"content": "My note"}}]}}
+        client.children[page_id] = [copy.deepcopy(note)]
+        for _ in range(2):
+            # Old mistakes outside the current API inbox also get a heading.
+            duolingo.synchronize(helper, {}, 2, {})
+        blocks = client.children[page_id]
+        self.assertEqual(blocks[0], note)
+        self.assertEqual(len(blocks), 2)
+        self.assertEqual(blocks[1]["type"], "heading_1")
+        self.assertEqual(blocks[1]["heading_1"]["rich_text"][0]["text"]["content"], "Answer")
+
+    def test_missing_answer_does_not_add_body_or_call_blocks_api(self):
+        helper = unittest.mock.Mock()
+        for answer in (None, "", "  ", "多邻国接口未提供答案"):
+            duolingo.ensure_answer_heading(helper, "page", answer)
+        helper.client.blocks.children.list.assert_not_called()
+        helper.append_blocks.assert_not_called()
+
+    def test_answer_heading_checks_all_pages_and_preserves_long_answer(self):
+        helper = unittest.mock.Mock()
+        answer = "答案" * 1500
+        heading = {"type": "heading_1", "heading_1": {"rich_text": [{"plain_text": answer}]}}
+        helper.client.blocks.children.list.side_effect = [
+            {"results": [], "has_more": True, "next_cursor": "next"},
+            {"results": [heading], "has_more": False},
+        ]
+        duolingo.ensure_answer_heading(helper, "page", answer)
+        helper.append_blocks.assert_not_called()
+        self.assertEqual(helper.client.blocks.children.list.call_args.kwargs["start_cursor"], "next")
+        helper.client.blocks.children.list.side_effect = None
+        helper.client.blocks.children.list.return_value = {"results": [], "has_more": False}
+        duolingo.ensure_answer_heading(helper, "page", answer)
+        saved = helper.append_blocks.call_args.args[1][0]["heading_1"]["rich_text"]
+        self.assertEqual("".join(p["text"]["content"] for p in saved), answer)
+
     def test_max_ai_correct_response_fills_missing_translation(self):
         row = {**mistakes()["question-1"], "challengeIdentifier": {"generatorId": "question-1"}, "solutionTranslation": None, "maxAICorrectResponse": "Correct answer"}
         _, normalized = duolingo.normalize_mistake(row, "course")
