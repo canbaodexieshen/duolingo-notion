@@ -15,6 +15,7 @@ from dotenv import load_dotenv
 
 from config import xp_properties_type_dict, mistake_properties_type_dict
 from notion_helper import NotionHelper
+from notion_transport import error_details
 import utils
 
 
@@ -220,10 +221,13 @@ def synchronize(helper, daily, streak, mistakes):
         prepared_errors.append((key, day, properties))
 
     counts = {"created": 0, "updated": 0, "unchanged": 0}
-    for key, day, properties in prepared_days:
+    for position, (key, day, properties) in enumerate(prepared_days, 1):
+        if position == 1 or position % 50 == 0:
+            print(f"Daily sync progress: {position}/{len(prepared_days)}, date={key}, results={counts}")
         helper.get_date_relation(properties, day)
         counts[upsert(helper, helper.day_database_id, days, key, properties)] += 1
     # Mistakes can create date placeholders; reruns fill them by date title.
+    print(f"Daily sync finished: {counts}; syncing {len(prepared_errors)} mistakes")
     for key, day, properties in prepared_errors:
         helper.get_date_relation(properties, day, True)
         counts[upsert(helper, helper.mistake_database_id, errors, key, properties)] += 1
@@ -264,11 +268,5 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as error:
-        # HTTP libraries can include request credentials in exception text.
-        message = str(error) if isinstance(error, (ValueError, RuntimeError)) else type(error).__name__
-        for name in ("JWT", "NOTION_TOKEN"):
-            secret = os.getenv(name)
-            if secret:
-                message = message.replace(secret, "[REDACTED]")
-        print("Sync failed: " + message)
+        print("Sync failed: " + error_details(error))
         raise SystemExit(1)

@@ -3,8 +3,7 @@ import os
 import re
 import time
 
-from notion_client import Client
-from retrying import retry
+from notion_transport import PacedNotionClient
 from datetime import timedelta
 from dotenv import load_dotenv
 
@@ -44,7 +43,7 @@ class NotionHelper:
     heatmap_block_id = None
 
     def __init__(self):
-        self.client = Client(auth=os.getenv("NOTION_TOKEN"), log_level=logging.ERROR, notion_version="2022-06-28", timeout_ms=30000)
+        self.client = PacedNotionClient(auth=os.getenv("NOTION_TOKEN"), log_level=logging.ERROR, notion_version="2022-06-28", timeout_ms=30000)
         self.database_id_dict = {}
         self.heatmap_block_id = None
         self.__cache = {}
@@ -122,7 +121,6 @@ class NotionHelper:
             if child.get("has_children") and child["type"] != "child_database":
                 self.search_database(child["id"])
 
-    @retry(stop_max_attempt_number=3, wait_fixed=5000)
     def update_heatmap(self, block_id, url):
         # 更新 image block 的链接
         return self.client.blocks.update(block_id=block_id, embed={"url": url})
@@ -198,42 +196,34 @@ class NotionHelper:
         self.__cache[key] = page_id
         return page_id
 
-    @retry(stop_max_attempt_number=3, wait_fixed=5000)
     def update_book_page(self, page_id, properties):
         return self.client.pages.update(page_id=page_id, properties=properties)
 
-    @retry(stop_max_attempt_number=3, wait_fixed=5000)
     def update_page(self, page_id, properties):
         return self.client.pages.update(page_id=page_id, properties=properties)
 
     def create_page(self, parent, properties, icon):
         return self.client.pages.create(parent=parent, properties=properties, icon=icon)
 
-    @retry(stop_max_attempt_number=3, wait_fixed=5000)
     def query(self, **kwargs):
         kwargs = {k: v for k, v in kwargs.items() if v}
         return self.client.databases.query(**kwargs)
 
-    @retry(stop_max_attempt_number=3, wait_fixed=5000)
     def get_block_children(self, id):
         response = self.client.blocks.children.list(id)
         return response.get("results")
 
-    @retry(stop_max_attempt_number=3, wait_fixed=5000)
     def append_blocks(self, block_id, children):
         return self.client.blocks.children.append(block_id=block_id, children=children)
 
-    @retry(stop_max_attempt_number=3, wait_fixed=5000)
     def append_blocks_after(self, block_id, children, after):
         return self.client.blocks.children.append(
             block_id=block_id, children=children, after=after
         )
 
-    @retry(stop_max_attempt_number=3, wait_fixed=5000)
     def delete_block(self, block_id):
         return self.client.blocks.delete(block_id=block_id)
 
-    @retry(stop_max_attempt_number=3, wait_fixed=5000)
     def query_all_by_book(self, database_id, filter):
         results = []
         has_more = True
@@ -250,7 +240,6 @@ class NotionHelper:
             results.extend(response.get("results"))
         return results
 
-    @retry(stop_max_attempt_number=3, wait_fixed=5000)
     def query_all(self, database_id):
         """获取database中所有的数据"""
         results = []
