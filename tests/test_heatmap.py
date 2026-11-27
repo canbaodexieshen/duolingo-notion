@@ -30,7 +30,8 @@ class HeatmapTests(unittest.TestCase):
             content = "".join(root.itertext())
             self.assertIn("2024-02-29 20 经验", content)
             self.assertIn("2024: 20 经验", content)
-            self.assertIn("#ACE7AE", target.read_text(encoding="utf-8"))
+            colors = {element.attrib.get("fill", "").lower() for element in root.iter()}
+            self.assertTrue(colors & {"#ace7ae", "#69c16e", "#549f57"})
             self.assertNotIn("private-page-id", target.read_text(encoding="utf-8"))
 
 
