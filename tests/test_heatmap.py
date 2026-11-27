@@ -25,13 +25,13 @@ class HeatmapTests(unittest.TestCase):
     def test_original_renderer_contains_leap_day_and_green_palette(self):
         with tempfile.TemporaryDirectory() as temporary:
             target = Path(temporary) / "heatmap.svg"
-            draw_heatmap({"2024-02-29": 20}, [2024], target)
+            draw_heatmap({"2024-02-29": 20}, [2024], target, {2024: 10})
             root = ET.parse(target).getroot()
             content = "".join(root.itertext())
-            self.assertIn("2024-02-29 20 经验", content)
-            self.assertIn("2024: 20 经验", content)
+            self.assertIn("2024-02-29 - 20 经验", content)
+            self.assertIn("2024: 20 · 连胜10天", content)
             colors = {element.attrib.get("fill", "").lower() for element in root.iter()}
-            self.assertTrue(colors & {"#ace7ae", "#69c16e", "#549f57"})
+            self.assertTrue(colors & {"#9be9a8", "#40c463", "#30a14e", "#216e39"})
             self.assertNotIn("private-page-id", target.read_text(encoding="utf-8"))
 
 

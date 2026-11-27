@@ -41,7 +41,11 @@ jobs:
           USER_NAME: ${{ secrets.USER_NAME }}
           JWT: ${{ secrets.JWT }}
         run: python -u scripts/duolingo.py --repair-answers
-      - name: Generate original-style heatmap
+      - name: Generate reading-style heatmap with Duolingo summaries
+        env:
+          USER_NAME: ${{ secrets.USER_NAME }}
+          JWT: ${{ secrets.JWT }}
+          STREAK_MODE: ${{ vars.STREAK_MODE || 'longest' }}
         run: python -u scripts/build_heatmap.py
       - uses: actions/upload-pages-artifact@v3
         with:

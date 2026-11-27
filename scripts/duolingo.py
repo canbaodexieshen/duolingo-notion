@@ -72,11 +72,6 @@ def fetch_data(session, username):
         raise ValueError("Duolingo profile has no user ID")
     user = read_json(session, f"https://android-api.duolingo.cn/2023-05-23/users/{user_id}")
     streak = (user.get("streakData") or {}).get("length")
-    streak_fields = user.get("streakData") or {}
-    print("Streak response schema: " + ", ".join(
-        f"{name}({', '.join(value.keys())})" if isinstance(value, dict) else f"{name}={type(value).__name__}"
-        for name, value in sorted(streak_fields.items())
-    ))
     courses = user.get("courses")
     if not isinstance(streak, (int, float)) or not isinstance(courses, list):
         raise ValueError("Duolingo streak or courses response has changed")
