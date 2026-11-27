@@ -78,6 +78,33 @@ def mistakes():
 
 
 class SyncTests(unittest.TestCase):
+    def test_max_ai_correct_response_fills_missing_translation(self):
+        row = {**mistakes()["question-1"], "challengeIdentifier": {"generatorId": "question-1"}, "solutionTranslation": None, "maxAICorrectResponse": "Correct answer"}
+        _, normalized = duolingo.normalize_mistake(row, "course")
+        self.assertEqual(normalized["solutionTranslation"], "Correct answer")
+        row["solutionTranslation"] = "Existing translation"
+        _, normalized = duolingo.normalize_mistake(row, "course")
+        self.assertEqual(normalized["solutionTranslation"], "Existing translation")
+
+    def test_absent_answer_has_explicit_source_status(self):
+        row = {**mistakes()["question-1"], "challengeIdentifier": {"generatorId": "question-1"}, "solutionTranslation": None}
+        _, normalized = duolingo.normalize_mistake(row, "course")
+        self.assertEqual(normalized["solutionTranslation"], "多邻国接口未提供答案")
+
+    def test_answer_repair_updates_existing_pages_only(self):
+        client = MemoryNotion()
+        helper = make_helper(client)
+        duolingo.synchronize(helper, history(), 2, mistakes())
+        total = len(client.rows)
+        client.updates.clear()
+        updated = mistakes()
+        updated["question-1"]["solutionTranslation"] = "Corrected answer"
+        updated["not-imported"] = {**updated["question-1"]}
+        duolingo.repair_answers(helper, updated)
+        self.assertEqual(len(client.rows), total)
+        self.assertEqual(len(client.updates), 1)
+        self.assertEqual(client.query("mistake")["results"][0]["properties"]["答案"]["rich_text"][0]["plain_text"], "Corrected answer")
+
     def test_missing_course_id_uses_request_course(self):
         row = {
             **mistakes()["question-1"],

@@ -57,6 +57,11 @@ def normalize_mistake(row, course_id):
     answer = normalized.get("solutionTranslation")
     if answer is not None and not isinstance(answer, str):
         raise ValueError("invalid solutionTranslation")
+    if not answer or not answer.strip():
+        answer = normalized.get("maxAICorrectResponse")
+        if answer is not None and not isinstance(answer, str):
+            raise ValueError("invalid maxAICorrectResponse")
+    normalized["solutionTranslation"] = answer if answer and answer.strip() else "多邻国接口未提供答案"
     return key, normalized
 
 
@@ -105,7 +110,7 @@ def fetch_data(session, username):
             raise ValueError("Duolingo mistakes response has changed")
         print(f"Course mistakes: {len(rows)} returned records (API inbox, limit=100)")
         skipped = Counter()
-        missing_answer_shapes = Counter()
+        answer_sources = Counter()
         course_fallbacks = 0
         for row in rows:
             try:
@@ -114,17 +119,17 @@ def fetch_data(session, username):
                 skipped[str(error)] += 1
                 continue
             course_fallbacks += int(not row.get("courseId"))
-            if not normalized.get("solutionTranslation"):
-                shape = ", ".join(f"{name}={type(value).__name__}" for name, value in sorted(row.items()))
-                missing_answer_shapes[shape] += 1
+            source = "solutionTranslation" if row.get("solutionTranslation") else "maxAICorrectResponse"
+            if normalized["solutionTranslation"] == "多邻国接口未提供答案":
+                source = "not supplied by API"
+            answer_sources[source] += 1
             previous = mistakes.get(key)
             if previous is None or normalized["timestamp"] > previous["timestamp"]:
                 mistakes[key] = normalized
         print(f"Course mistakes parsed: {len(rows) - sum(skipped.values())} usable, {course_fallbacks} course IDs supplied from request")
         for reason, count in sorted(skipped.items()):
             print(f"WARNING: skipped {count} mistake records: {reason}")
-        for shape, count in sorted(missing_answer_shapes.items()):
-            print(f"Answer diagnostic: {count} records without solutionTranslation; field types: {shape}")
+        print(f"Course answer sources: {dict(answer_sources)}")
         if rows and sum(skipped.values()) == len(rows):
             print("WARNING: this course returned no importable mistakes; learning-history sync will continue")
     return daily, streak, mistakes
@@ -242,11 +247,28 @@ def synchronize(helper, daily, streak, mistakes):
     print(f"Sync completed: {counts}")
 
 
+def repair_answers(helper, mistakes):
+    existing = index_pages(helper, helper.mistake_database_id, "ID")
+    count = 0
+    for key, row in mistakes.items():
+        page = existing.get(key)
+        if page is None:
+            continue
+        properties = utils.get_properties({"答案": row["solutionTranslation"]}, mistake_properties_type_dict)
+        if not same_properties(page, properties):
+            helper.update_page(page["id"], properties)
+            count += 1
+    print(f"Existing mistake answers repaired: {count}")
+
+
 def main():
     load_dotenv()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="Read-only API and template validation")
+    parser.add_argument("--repair-answers", action="store_true", help="Refresh answers on existing mistake records")
     args = parser.parse_args()
+    if args.check and args.repair_answers:
+        parser.error("--check and --repair-answers cannot be combined")
     required = ("USER_NAME", "JWT", "NOTION_TOKEN", "NOTION_PAGE")
     missing = [name for name in required if not os.getenv(name, "").strip()]
     if missing:
@@ -261,6 +283,9 @@ def main():
     validate_template(helper)
     daily, streak, mistakes = fetch_data(session, os.environ["USER_NAME"].strip())
     print(f"Fetched: {len(daily)} dates, {len(mistakes)} unique mistakes, streak={streak}")
+    if args.repair_answers:
+        repair_answers(helper, mistakes)
+        return
     if args.check or os.getenv("CHECK_ONLY") == "1":
         index_pages(helper, helper.day_database_id, "标题")
         index_pages(helper, helper.mistake_database_id, "ID")
