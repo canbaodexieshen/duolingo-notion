@@ -78,6 +78,42 @@ def mistakes():
 
 
 class SyncTests(unittest.TestCase):
+    def test_missing_course_id_uses_request_course(self):
+        row = {
+            **mistakes()["question-1"],
+            "challengeIdentifier": {"generatorId": "question-1"},
+        }
+        del row["courseId"]
+        key, normalized = duolingo.normalize_mistake(row, "DUOLINGO_EN_ZH-CN")
+        self.assertEqual(key, "question-1")
+        self.assertEqual(normalized["courseId"], "DUOLINGO_EN_ZH-CN")
+        self.assertNotIn("courseId", row)
+
+    def test_missing_mistake_fields_have_specific_reason(self):
+        with self.assertRaisesRegex(ValueError, "generatorId, prompt"):
+            duolingo.normalize_mistake({"timestamp": 1234}, "course")
+
+    def test_incomplete_mistake_does_not_abort_history_or_other_courses(self):
+        good = {**mistakes()["question-1"], "challengeIdentifier": {"generatorId": "question-1"}}
+        del good["courseId"]
+        def response(session, url):
+            if "/users/example" in url:
+                return {"id": 1}
+            if "2023-05-23" in url:
+                return {"streakData": {"length": 2}, "courses": [{"id": "course-a"}, {"id": "course-b"}]}
+            if "xp_summaries" in url:
+                return {"summaries": list(history().values()) if "startDate=2024" in url else []}
+            if "/courses/course-a?" in url:
+                return [{"timestamp": 1234}, good]
+            return [{**good, "challengeIdentifier": {"generatorId": "question-2"}}]
+        with patch.object(duolingo, "read_json", side_effect=response):
+            daily, streak, errors = duolingo.fetch_data(None, "example")
+        self.assertEqual(len(daily), 2)
+        self.assertEqual(streak, 2)
+        self.assertEqual(set(errors), {"question-1", "question-2"})
+        self.assertEqual(errors["question-1"]["courseId"], "course-a")
+        self.assertEqual(errors["question-2"]["courseId"], "course-b")
+
     def test_repeat_run_and_mistake_placeholder_backfill(self):
         client = MemoryNotion()
         duolingo.synchronize(make_helper(client), history(), 2, mistakes())

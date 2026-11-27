@@ -1,8 +1,10 @@
 """Sync the original Duolingo endpoints into the original six-database template."""
 
 import argparse
+from collections import Counter
 from datetime import date
 import logging
+import math
 import os
 
 import pendulum
@@ -24,6 +26,37 @@ def read_json(session, url):
         return response.json()
     except ValueError:
         raise RuntimeError("Duolingo returned invalid JSON") from None
+
+
+def normalize_mistake(row, course_id):
+    if not isinstance(row, dict):
+        raise ValueError("record is not an object")
+    identifier = row.get("challengeIdentifier")
+    key = identifier.get("generatorId") if isinstance(identifier, dict) else None
+    prompt = row.get("prompt")
+    missing = []
+    if not isinstance(key, str) or not key.strip():
+        missing.append("challengeIdentifier.generatorId")
+    if not isinstance(prompt, str) or not prompt.strip():
+        missing.append("prompt")
+    if missing:
+        raise ValueError("missing/invalid " + ", ".join(missing))
+    timestamp = row.get("timestamp")
+    if isinstance(timestamp, bool) or not isinstance(timestamp, (int, float)) or not math.isfinite(timestamp):
+        raise ValueError("missing/invalid timestamp")
+    try:
+        pendulum.from_timestamp(timestamp / 1000, tz="Asia/Shanghai")
+    except (ValueError, OverflowError, OSError):
+        raise ValueError("timestamp outside supported range") from None
+    normalized = dict(row)
+    # The request is already scoped to a course; some responses omit courseId.
+    normalized["courseId"] = row.get("courseId") or str(course_id)
+    if not isinstance(normalized["courseId"], str):
+        raise ValueError("invalid courseId")
+    answer = normalized.get("solutionTranslation")
+    if answer is not None and not isinstance(answer, str):
+        raise ValueError("invalid solutionTranslation")
+    return key, normalized
 
 
 def fetch_data(session, username):
@@ -70,13 +103,23 @@ def fetch_data(session, username):
         if not isinstance(rows, list):
             raise ValueError("Duolingo mistakes response has changed")
         print(f"Course mistakes: {len(rows)} returned records (API inbox, limit=100)")
+        skipped = Counter()
+        course_fallbacks = 0
         for row in rows:
-            key = (row.get("challengeIdentifier") or {}).get("generatorId")
-            if not key or not row.get("prompt") or not row.get("courseId") or row.get("timestamp") is None:
-                raise ValueError("Duolingo mistake is missing a required field")
+            try:
+                key, normalized = normalize_mistake(row, course["id"])
+            except ValueError as error:
+                skipped[str(error)] += 1
+                continue
+            course_fallbacks += int(not row.get("courseId"))
             previous = mistakes.get(key)
-            if previous is None or row["timestamp"] > previous["timestamp"]:
-                mistakes[key] = row
+            if previous is None or normalized["timestamp"] > previous["timestamp"]:
+                mistakes[key] = normalized
+        print(f"Course mistakes parsed: {len(rows) - sum(skipped.values())} usable, {course_fallbacks} course IDs supplied from request")
+        for reason, count in sorted(skipped.items()):
+            print(f"WARNING: skipped {count} mistake records: {reason}")
+        if rows and sum(skipped.values()) == len(rows):
+            print("WARNING: this course returned no importable mistakes; learning-history sync will continue")
     return daily, streak, mistakes
 
 
