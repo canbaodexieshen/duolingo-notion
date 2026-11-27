@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>多邻国学习热力图</title>
+  <style>
+    :root { color-scheme: light; font-family: Arial, "Microsoft YaHei", sans-serif; }
+    body { margin: 0; padding: 12px; background: #fff; color: #000; }
+    main { max-width: 1200px; margin: auto; }
+    nav { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-bottom: 4px; }
+    select { font: inherit; font-size: 14px; padding: 4px 8px; border: 1px solid #ddd; border-radius: 4px; background: white; }
+    object { display: block; width: 100%; }
+    #status { font-size: 14px; }
+    @media (max-width: 600px) { body { padding: 4px; } }
+  </style>
+</head>
+<body>
+  <main>
+    <nav><label for="year">年份</label><select id="year" disabled></select></nav>
+    <p id="status" role="status">正在加载热力图…</p>
+    <object id="heatmap" type="image/svg+xml" aria-label="多邻国每日学习经验热力图"></object>
+  </main>
+  <script>
+    const selector = document.getElementById("year");
+    const chart = document.getElementById("heatmap");
+    const status = document.getElementById("status");
+    function showYear() {
+      const year = selector.value;
+      chart.data = year === "all" ? "heatmap.svg" : "heatmap-" + year + ".svg";
+      chart.style.aspectRatio = year === "all" ? "" : "306.2 / 57.5";
+      const url = new URL(location.href);
+      url.searchParams.set("year", year);
+      history.replaceState(null, "", url);
+    }
+    chart.addEventListener("error", () => { status.hidden = false; status.textContent = "热力图加载失败，请刷新重试。"; });
+    fetch("years.json", {cache: "no-cache"})
+      .then(response => { if (!response.ok) throw new Error(); return response.json(); })
+      .then(data => {
+        for (const year of [...data.years].reverse()) selector.add(new Option(String(year), String(year)));
+        selector.add(new Option("全部年份", "all"));
+        const requested = new URLSearchParams(location.search).get("year");
+        const options = Array.from(selector.options, option => option.value);
+        selector.value = options.includes(requested) ? requested : String(data.default_year);
+        selector.disabled = false;
+        selector.addEventListener("change", showYear);
+        status.hidden = true;
+        showYear();
+      })
+      .catch(() => { status.textContent = "热力图加载失败，请刷新重试。"; });
+  </script>
+</body>
+</html>

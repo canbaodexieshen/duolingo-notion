@@ -105,6 +105,7 @@ def fetch_data(session, username):
             raise ValueError("Duolingo mistakes response has changed")
         print(f"Course mistakes: {len(rows)} returned records (API inbox, limit=100)")
         skipped = Counter()
+        missing_answer_shapes = Counter()
         course_fallbacks = 0
         for row in rows:
             try:
@@ -113,12 +114,17 @@ def fetch_data(session, username):
                 skipped[str(error)] += 1
                 continue
             course_fallbacks += int(not row.get("courseId"))
+            if not normalized.get("solutionTranslation"):
+                shape = ", ".join(f"{name}={type(value).__name__}" for name, value in sorted(row.items()))
+                missing_answer_shapes[shape] += 1
             previous = mistakes.get(key)
             if previous is None or normalized["timestamp"] > previous["timestamp"]:
                 mistakes[key] = normalized
         print(f"Course mistakes parsed: {len(rows) - sum(skipped.values())} usable, {course_fallbacks} course IDs supplied from request")
         for reason, count in sorted(skipped.items()):
             print(f"WARNING: skipped {count} mistake records: {reason}")
+        for shape, count in sorted(missing_answer_shapes.items()):
+            print(f"Answer diagnostic: {count} records without solutionTranslation; field types: {shape}")
         if rows and sum(skipped.values()) == len(rows):
             print("WARNING: this course returned no importable mistakes; learning-history sync will continue")
     return daily, streak, mistakes
