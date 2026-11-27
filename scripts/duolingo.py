@@ -1,0 +1,231 @@
+"""Sync the original Duolingo endpoints into the original six-database template."""
+
+import argparse
+from datetime import date
+import logging
+import os
+
+import pendulum
+import requests
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
+from dotenv import load_dotenv
+
+from config import xp_properties_type_dict, mistake_properties_type_dict
+from notion_helper import NotionHelper
+import utils
+
+
+def read_json(session, url):
+    response = session.get(url, timeout=(10, 45))
+    if not response.ok:
+        raise RuntimeError(f"Duolingo HTTP {response.status_code}; check JWT and endpoint availability")
+    try:
+        return response.json()
+    except ValueError:
+        raise RuntimeError("Duolingo returned invalid JSON") from None
+
+
+def fetch_data(session, username):
+    profile = read_json(session, f"https://www.duolingo.com/users/{requests.utils.quote(username, safe='')}")
+    user_id = profile.get("id")
+    if not user_id:
+        raise ValueError("Duolingo profile has no user ID")
+    user = read_json(session, f"https://android-api.duolingo.cn/2023-05-23/users/{user_id}")
+    streak = (user.get("streakData") or {}).get("length")
+    courses = user.get("courses")
+    if not isinstance(streak, (int, float)) or not isinstance(courses, list):
+        raise ValueError("Duolingo streak or courses response has changed")
+
+    # Refetch history so retries repair partial imports and older corrections.
+    today = pendulum.now("Asia/Shanghai").date()
+    daily = {}
+    for year in range(2011, today.year + 1):
+        query = requests.compat.urlencode({
+            "startDate": date(year, 1, 1),
+            "endDate": min(date(year, 12, 31), today),
+            "timezone": "Asia/Shanghai",
+        })
+        payload = read_json(session, f"https://android-api.duolingo.com/2017-06-30/users/{user_id}/xp_summaries?{query}")
+        rows = payload.get("summaries")
+        if not isinstance(rows, list):
+            raise ValueError("Duolingo summaries response has changed")
+        for row in rows:
+            day = pendulum.from_timestamp(row["date"], tz="Asia/Shanghai")
+            if day.year != year or day.date() > today:
+                raise ValueError("Duolingo returned a date outside the requested year")
+            key = day.to_date_string()
+            if key in daily and row != daily[key]:
+                raise ValueError("Duolingo returned conflicting daily records")
+            for field in ("gainedXp", "totalSessionTime", "numSessions"):
+                if row.get(field) is not None and not isinstance(row[field], (int, float)):
+                    raise ValueError(f"Duolingo returned non-numeric {field}")
+            daily[key] = row
+        print(f"History {year}: {len(rows)} returned dates")
+
+    mistakes = {}
+    for course in courses:
+        course_id = requests.utils.quote(str(course["id"]), safe="")
+        rows = read_json(session, f"https://android-api.duolingo.cn/2017-06-30/mistakes/users/{user_id}/courses/{course_id}?fields=&includeSpeaking=true&limit=100&requestType=INBOX&includeListening=true")
+        if not isinstance(rows, list):
+            raise ValueError("Duolingo mistakes response has changed")
+        print(f"Course mistakes: {len(rows)} returned records (API inbox, limit=100)")
+        for row in rows:
+            key = (row.get("challengeIdentifier") or {}).get("generatorId")
+            if not key or not row.get("prompt") or not row.get("courseId") or row.get("timestamp") is None:
+                raise ValueError("Duolingo mistake is missing a required field")
+            previous = mistakes.get(key)
+            if previous is None or row["timestamp"] > previous["timestamp"]:
+                mistakes[key] = row
+    return daily, streak, mistakes
+
+
+def validate_template(helper):
+    required = {
+        "日": dict(xp_properties_type_dict),
+        "错题本": dict(mistake_properties_type_dict),
+        "周": {"标题": "title", "日期": "date"},
+        "月": {"标题": "title", "日期": "date"},
+        "年": {"标题": "title", "日期": "date"},
+        "全部": {"标题": "title", "Streak": "number"},
+    }
+    for name, fields in required.items():
+        database_id = helper.database_id_dict.get(name)
+        if not database_id:
+            raise ValueError(f"Notion missing database: {name}")
+        schema = helper.client.databases.retrieve(database_id=database_id)["properties"]
+        if name in ("日", "错题本"):
+            targets = ["周", "月", "年", "全部"]
+            if name == "错题本":
+                targets.append("日")
+            for target in targets:
+                prop = schema.get(target, {})
+                if prop.get("type") != "relation" or prop["relation"]["database_id"].replace("-", "") != helper.database_id_dict.get(target, "").replace("-", ""):
+                    raise ValueError(f"Notion relation mismatch: {name}.{target}")
+        for field, kind in fields.items():
+            if schema.get(field, {}).get("type") != kind:
+                raise ValueError(f"Notion field mismatch: {name}.{field}, expected {kind}")
+    print("Notion template: required databases, fields and relations OK")
+
+
+def index_pages(helper, database_id, property_name):
+    indexed = {}
+    for page in helper.query_all(database_id):
+        prop = page["properties"][property_name]
+        key = "".join(part.get("plain_text", "") for part in prop[prop["type"]])
+        if not key:
+            raise ValueError(f"Notion has an empty {property_name}; repair the row before syncing")
+        if key in indexed:
+            raise ValueError(f"Notion has duplicate {property_name}; merge duplicate rows before syncing")
+        indexed[key] = page
+    return indexed
+
+
+def same_properties(page, desired):
+    for name, expected in desired.items():
+        actual = page["properties"].get(name, {})
+        kind, value = next(iter(expected.items()))
+        if kind in ("title", "rich_text"):
+            if "".join(p.get("plain_text", "") for p in actual.get(kind, [])) != "".join(p["text"]["content"] for p in value):
+                return False
+        elif kind == "relation":
+            if set(p["id"].replace("-", "") for p in actual.get(kind, [])) != set(p["id"].replace("-", "") for p in value):
+                return False
+        elif kind == "date":
+            current = actual.get("date")
+            if not current or pendulum.parse(current["start"], tz=current.get("time_zone") or "Asia/Shanghai").in_timezone("Asia/Shanghai") != pendulum.parse(value["start"], tz="Asia/Shanghai"):
+                return False
+        elif kind == "select":
+            if (actual.get(kind) or {}).get("name") != value["name"]:
+                return False
+        elif actual.get(kind) != value:
+            return False
+    return True
+
+
+def upsert(helper, database_id, index, key, properties):
+    page = index.get(key)
+    if page:
+        if same_properties(page, properties):
+            return "unchanged"
+        helper.update_page(page["id"], properties)
+        return "updated"
+    helper.create_page({"database_id": database_id}, properties, {"type": "emoji", "emoji": "📓"})
+    return "created"
+
+
+def synchronize(helper, daily, streak, mistakes):
+    # Load both indexes before any writes, detecting duplicates early.
+    days = index_pages(helper, helper.day_database_id, "标题")
+    errors = index_pages(helper, helper.mistake_database_id, "ID")
+    # Validate all date parsing and property conversion before the first write.
+    prepared_days = []
+    for key, row in sorted(daily.items()):
+        day = pendulum.parse(key, tz="Asia/Shanghai")
+        properties = utils.get_properties({
+            "标题": key, "日期": row["date"], "经验": row.get("gainedXp"),
+            "学习时长": row.get("totalSessionTime"), "单元": row.get("numSessions"),
+        }, xp_properties_type_dict)
+        prepared_days.append((key, day, properties))
+    prepared_errors = []
+    for key, row in mistakes.items():
+        day = pendulum.from_timestamp(row["timestamp"] / 1000, tz="Asia/Shanghai")
+        properties = utils.get_properties({
+            "问题": row["prompt"], "答案": row.get("solutionTranslation"),
+            "时间": row["timestamp"] / 1000, "课程": row["courseId"], "ID": key,
+        }, mistake_properties_type_dict)
+        prepared_errors.append((key, day, properties))
+
+    counts = {"created": 0, "updated": 0, "unchanged": 0}
+    for key, day, properties in prepared_days:
+        helper.get_date_relation(properties, day)
+        counts[upsert(helper, helper.day_database_id, days, key, properties)] += 1
+    # Mistakes can create date placeholders; reruns fill them by date title.
+    for key, day, properties in prepared_errors:
+        helper.get_date_relation(properties, day, True)
+        counts[upsert(helper, helper.mistake_database_id, errors, key, properties)] += 1
+    all_id = helper.get_relation_id("全部", helper.all_database_id, "https://www.notion.so/icons/target_red.svg")
+    helper.update_page(all_id, {"Streak": {"number": streak}})
+    print(f"Sync completed: {counts}")
+
+
+def main():
+    load_dotenv()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="Read-only API and template validation")
+    args = parser.parse_args()
+    required = ("USER_NAME", "JWT", "NOTION_TOKEN", "NOTION_PAGE")
+    missing = [name for name in required if not os.getenv(name, "").strip()]
+    if missing:
+        raise ValueError("Missing configuration: " + ", ".join(missing))
+    for name in required:
+        os.environ[name] = os.environ[name].strip()
+    session = requests.Session()
+    retry = Retry(total=3, backoff_factor=1, status_forcelist=(429, 500, 502, 503, 504), allowed_methods=("GET",), raise_on_status=False)
+    session.mount("https://", HTTPAdapter(max_retries=retry))
+    session.headers.update({"Accept": "*/*", "User-Agent": "request", "Authorization": "Bearer " + os.environ["JWT"].strip()})
+    helper = NotionHelper()
+    validate_template(helper)
+    daily, streak, mistakes = fetch_data(session, os.environ["USER_NAME"].strip())
+    print(f"Fetched: {len(daily)} dates, {len(mistakes)} unique mistakes, streak={streak}")
+    if args.check or os.getenv("CHECK_ONLY") == "1":
+        index_pages(helper, helper.day_database_id, "标题")
+        index_pages(helper, helper.mistake_database_id, "ID")
+        print("Read-only check completed")
+        return
+    synchronize(helper, daily, streak, mistakes)
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.WARNING)
+    try:
+        main()
+    except Exception as error:
+        # HTTP libraries can include request credentials in exception text.
+        message = str(error) if isinstance(error, (ValueError, RuntimeError)) else type(error).__name__
+        for name in ("JWT", "NOTION_TOKEN"):
+            secret = os.getenv(name)
+            if secret:
+                message = message.replace(secret, "[REDACTED]")
+        print("Sync failed: " + message)
+        raise SystemExit(1)

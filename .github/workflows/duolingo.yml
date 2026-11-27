@@ -1,0 +1,38 @@
+name: Duolingo sync
+
+on:
+  workflow_dispatch:
+    inputs:
+      check_only:
+        description: "只读检查多邻国数据与 Notion 模板"
+        type: boolean
+        default: true
+  schedule:
+    - cron: "0 17 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: duolingo-notion-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      USER_NAME: ${{ secrets.USER_NAME }}
+      JWT: ${{ secrets.JWT }}
+      NOTION_TOKEN: ${{ secrets.NOTION_TOKEN }}
+      NOTION_PAGE: ${{ secrets.NOTION_PAGE }}
+      CHECK_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.check_only && '1' || '0' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: python -m pip install -r requirements.txt
+      - name: Sync learning data
+        run: python -u scripts/duolingo.py
