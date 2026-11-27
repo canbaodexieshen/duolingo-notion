@@ -242,9 +242,20 @@ def synchronize(helper, daily, streak, mistakes):
     for key, day, properties in prepared_errors:
         helper.get_date_relation(properties, day, True)
         counts[upsert(helper, helper.mistake_database_id, errors, key, properties)] += 1
+    ensure_current_period(helper)
     all_id = helper.get_relation_id("全部", helper.all_database_id, "https://www.notion.so/icons/target_red.svg")
     helper.update_page(all_id, {"Streak": {"number": streak}})
     print(f"Sync completed: {counts}")
+
+
+def ensure_current_period(helper):
+    today = pendulum.now("Asia/Shanghai").start_of("day")
+    day_id = helper.get_day_relation_id(today)
+    properties = {}
+    helper.get_date_relation(properties, today)
+    # Only relations are refreshed; existing learning metrics retain their values.
+    helper.update_page(day_id, properties)
+    print(f"Current day/week/month/year pages ready: {today.to_date_string()}")
 
 
 def repair_answers(helper, mistakes):
@@ -285,6 +296,7 @@ def main():
     print(f"Fetched: {len(daily)} dates, {len(mistakes)} unique mistakes, streak={streak}")
     if args.repair_answers:
         repair_answers(helper, mistakes)
+        ensure_current_period(helper)
         return
     if args.check or os.getenv("CHECK_ONLY") == "1":
         index_pages(helper, helper.day_database_id, "标题")

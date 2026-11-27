@@ -148,7 +148,7 @@ class SyncTests(unittest.TestCase):
         client.updates.clear()
         duolingo.synchronize(make_helper(client), history(), 2, mistakes())
         self.assertEqual(len(client.rows), count)
-        self.assertEqual(len(client.updates), 1)  # Current streak refresh only.
+        self.assertEqual(len(client.updates), 2)  # Current period relations and streak.
         daily = history()
         daily["2024-02-24"] = {"date": mistakes()["question-1"]["timestamp"] / 1000, "gainedXp": 20}
         duolingo.synchronize(make_helper(client), daily, 3, mistakes())
@@ -184,6 +184,25 @@ class SyncTests(unittest.TestCase):
         with self.assertRaises(TypeError):
             duolingo.synchronize(make_helper(client), history(), 2, errors)
         self.assertEqual(client.rows, {})
+
+    def test_current_period_created_without_learning_metrics_and_reused(self):
+        client = MemoryNotion()
+        now = pendulum.datetime(2026, 11, 27, 1, tz="Asia/Shanghai")
+        with patch.object(duolingo.pendulum, "now", return_value=now):
+            duolingo.ensure_current_period(make_helper(client))
+            count = len(client.rows)
+            duolingo.ensure_current_period(make_helper(client))
+        self.assertEqual(len(client.rows), count)
+        days = client.query("day")["results"]
+        self.assertEqual(len(days), 1)
+        self.assertNotIn("经验", days[0]["properties"])
+        self.assertNotIn("学习时长", days[0]["properties"])
+        self.assertEqual(set(days[0]["properties"]) & {"年", "月", "周", "全部"}, {"年", "月", "周", "全部"})
+        props = {"经验": {"number": 25}, "学习时长": {"number": 60}, "单元": {"number": 1}}
+        client.update(days[0]["id"], props)
+        with patch.object(duolingo.pendulum, "now", return_value=now):
+            duolingo.ensure_current_period(make_helper(client))
+        self.assertEqual(client.query("day")["results"][0]["properties"]["经验"]["number"], 25)
 
     def test_duplicate_existing_date_rejected(self):
         client = MemoryNotion()
