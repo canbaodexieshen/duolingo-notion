@@ -38,18 +38,6 @@ def history_from_pages(pages):
     return history
 
 
-def xp_color(value):
-    if value <= 0:
-        return "#ebedf0"
-    if value <= 10:
-        return "#9be9a8"
-    if value <= 30:
-        return "#40c463"
-    if value <= 50:
-        return "#30a14e"
-    return "#216e39"
-
-
 def style_svg(target, history, streaks):
     namespace = "http://www.w3.org/2000/svg"
     ET.register_namespace("", namespace)
@@ -68,7 +56,9 @@ def style_svg(target, history, streaks):
             continue
         day = (title.text or "")[:10]
         value = history.get(day)
-        cell.set("fill", xp_color(value or 0))
+        # Preserve the original renderer's XP thresholds and gradient exactly.
+        # Normalize hex casing so Read-notion's dark-mode empty-cell rule applies.
+        cell.set("fill", cell.get("fill", "").lower())
         cell.set("data-date", day)
         if value is not None:
             cell.set("data-xp", f"{value:g}")
